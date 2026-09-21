@@ -6,6 +6,7 @@ Centraliza as credenciais e garante que uma falha de conexao produza uma
 mensagem util em vez de um traceback -- criterio de correcao do trabalho.
 """
 
+import os
 import sys
 
 import mysql.connector
@@ -13,17 +14,21 @@ from mysql.connector import errorcode
 from pymongo import MongoClient
 from pymongo.errors import ServerSelectionTimeoutError
 
-# Laboratorio local em Docker. Portas nao-padrao para nao colidir com
-# instalacoes existentes de MySQL (3306) ou MongoDB (27017).
+# A configuracao vem de variaveis de ambiente, com as portas PADRAO como
+# default -- assim o projeto roda sem ajuste nenhum em qualquer maquina.
+# Quem ja tiver um MySQL ou MongoDB ocupando a porta padrao so exporta:
+#     MYSQL_PORT=3307 MONGO_PORT=27018 python ex01_ativos.py
 MYSQL_CFG = {
-    "host": "127.0.0.1",
-    "port": 3307,
-    "user": "root",
-    "password": "labpass",
-    "database": "labsec",
+    "host": os.getenv("MYSQL_HOST", "127.0.0.1"),
+    "port": int(os.getenv("MYSQL_PORT", "3306")),
+    "user": os.getenv("MYSQL_USER", "root"),
+    "password": os.getenv("MYSQL_PASSWORD", "labpass"),
+    "database": os.getenv("MYSQL_DATABASE", "labsec"),
 }
-MONGO_URI = "mongodb://127.0.0.1:27018/"
-MONGO_DB = "labsec"
+MONGO_HOST = os.getenv("MONGO_HOST", "127.0.0.1")
+MONGO_PORT = int(os.getenv("MONGO_PORT", "27017"))
+MONGO_URI = f"mongodb://{MONGO_HOST}:{MONGO_PORT}/"
+MONGO_DB = os.getenv("MONGO_DATABASE", "labsec")
 
 
 def conectar_mysql(database=True):

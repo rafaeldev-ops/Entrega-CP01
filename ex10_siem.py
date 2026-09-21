@@ -9,14 +9,19 @@ Integra os temas anteriores em um fluxo unico:
   4. monta o dataset [qtd_fails] com rotulo suspeito (>= 5 falhas)
   5. treina um classificador e preve o rotulo de um IP novo
 
-NOTA SOBRE O auth.log: o arquivo original da GS do 1o semestre nao estava
-disponivel nesta maquina. O auth.log deste diretorio foi reconstruido para
-bater exatamente com as contagens declaradas no enunciado (23 linhas;
-185.220.101.1 = 10 FAILs, 91.240.118.172 = 5, 45.33.32.156 = 3). Para usar o
-arquivo original basta substitui-lo -- o parser aceita o mesmo formato.
+NOTA SOBRE O auth.log: o enunciado manda usar o arquivo da GS do 1o semestre,
+mas o formato descrito no enunciado (TIMESTAMP TIPO usuario=NOME ip=IP) nao e
+o formato do arquivo real da GS, que e syslog/sshd. As contagens tambem
+divergem. Por isso o parser aceita OS DOIS formatos e detecta qual e cada
+linha -- assim o mesmo codigo roda com o auth.log deste diretorio (montado
+para bater com o enunciado) e com o logs/auth.log original da GS.
+
+Passe o caminho como argumento para usar outro arquivo:
+    python ex10_siem.py caminho/para/auth.log
 """
 
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -27,14 +32,55 @@ from db import conectar_mongo
 ARQUIVO = Path(__file__).parent / "auth.log"
 LIMITE_SUSPEITO = 5        # >= 5 falhas -> IP suspeito
 IP_NOVO_FALHAS = 8
+ANO_PADRAO = 2025          # o formato syslog nao traz o ano
 
-# TIMESTAMP TIPO usuario=NOME ip=IP
-PADRAO = re.compile(
+# Formato A (enunciado): 2025-02-20 08:15:01 FAIL usuario=admin ip=185.220.101.1
+PADRAO_SIMPLES = re.compile(
     r"^(?P<data>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+"
     r"(?P<tipo>\w+)\s+"
     r"usuario=(?P<usuario>\S+)\s+"
     r"ip=(?P<ip>\S+)\s*$"
 )
+
+# Formato B (GS, syslog/sshd):
+#   Jun  1 02:10:01 server sshd[1234]: Failed password for root from 185.220.101.1 port 54321 ssh2
+#   Jun  1 02:11:00 server sshd[1236]: Accepted password for deploy from 192.168.1.10 port 22 ssh2
+# O "invalid user" antes do nome e opcional.
+PADRAO_SSHD = re.compile(
+    r"^(?P<data>\w{3}\s+\d{1,2} \d{2}:\d{2}:\d{2})\s+"
+    r"\S+\s+sshd\[\d+\]:\s+"
+    r"(?P<resultado>Failed|Accepted)\s+\S+\s+for\s+"
+    r"(?:invalid user\s+)?(?P<usuario>\S+)\s+"
+    r"from\s+(?P<ip>\d{1,3}(?:\.\d{1,3}){3})\s+port\s+\d+"
+)
+
+
+def _parse_simples(m):
+    d = m.groupdict()
+    return {
+        "timestamp": datetime.strptime(d["data"], "%Y-%m-%d %H:%M:%S"),
+        "tipo": d["tipo"].upper(),
+        "usuario": d["usuario"],
+        "ip": d["ip"],
+        "formato": "enunciado",
+    }
+
+
+def _parse_sshd(m):
+    d = m.groupdict()
+    # syslog nao tem ano; assume ANO_PADRAO so para montar o datetime.
+    ts = datetime.strptime(f"{ANO_PADRAO} {d['data']}", "%Y %b %d %H:%M:%S")
+    return {
+        "timestamp": ts,
+        # Normaliza o vocabulario do sshd para o do enunciado.
+        "tipo": "FAIL" if d["resultado"] == "Failed" else "OK",
+        "usuario": d["usuario"],
+        "ip": d["ip"],
+        "formato": "syslog/sshd",
+    }
+
+
+FORMATOS = ((PADRAO_SIMPLES, _parse_simples), (PADRAO_SSHD, _parse_sshd))
 
 # Conta FAILs por IP, mas mantem na saida tambem os IPs que so tiveram OK
 # (contagem 0) -- eles sao exemplos negativos validos para o treino.
@@ -49,31 +95,48 @@ PIPELINE_FALHAS = [
 
 
 def ler_log(caminho):
-    """Normaliza cada linha do log em um documento. Linha invalida vira aviso."""
+    """Normaliza cada linha do log em um documento, aceitando os dois formatos.
+
+    Linha que nao casa com nenhum padrao vira aviso e e ignorada -- o pipeline
+    nao pode quebrar por causa de uma linha fora do padrao (ex.: entradas de
+    sudo no log da GS, que nao tem IP).
+    """
     documentos = []
+    ignoradas = 0
+    # newline='' nao e preciso: o modo texto do Python ja normaliza CRLF, que e
+    # justamente o final de linha do arquivo original da GS.
     with open(caminho, encoding="utf-8") as f:
         for n, linha in enumerate(f, start=1):
             if not linha.strip():
                 continue
-            m = PADRAO.match(linha)
-            if not m:
-                print(f"  [aviso] linha {n} ignorada (formato inesperado): "
-                      f"{linha.strip()!r}")
-                continue
-            d = m.groupdict()
-            documentos.append({
-                "timestamp": datetime.strptime(d["data"], "%Y-%m-%d %H:%M:%S"),
-                "tipo": d["tipo"],
-                "usuario": d["usuario"],
-                "ip": d["ip"],
-            })
+            for padrao, parser in FORMATOS:
+                m = padrao.match(linha.strip())
+                if m:
+                    documentos.append(parser(m))
+                    break
+            else:
+                ignoradas += 1
+                print(f"  [aviso] linha {n} ignorada (sem IP ou fora do "
+                      f"padrao): {linha.strip()[:70]!r}")
+    if documentos:
+        formato = documentos[0]["formato"]
+        print(f"  Formato detectado: {formato}")
+    if ignoradas:
+        print(f"  {ignoradas} linha(s) ignorada(s).")
     return documentos
 
 
 def main():
+    # Aceita um caminho alternativo na linha de comando, para rodar tambem
+    # contra o logs/auth.log original da GS.
+    caminho = Path(sys.argv[1]) if len(sys.argv) > 1 else ARQUIVO
+    if not caminho.exists():
+        print(f"[ERRO] Arquivo nao encontrado: {caminho}")
+        sys.exit(1)
+
     # --- 1. Ler e normalizar ---
-    print("=== 1. Lendo auth.log ===")
-    eventos = ler_log(ARQUIVO)
+    print(f"=== 1. Lendo {caminho.name} ===")
+    eventos = ler_log(caminho)
     print(f"{len(eventos)} linhas normalizadas.\n")
 
     # --- 2. Inserir no MongoDB ---
