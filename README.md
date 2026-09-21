@@ -76,7 +76,6 @@ início, então podem ser executados quantas vezes quiser, em qualquer ordem.
 | `ex10_siem.py` | 10 | Pipeline SIEM: log → MongoDB → agregação → ML |
 | `run_all.py` | — | Executa os dez e imprime um placar |
 | `auth.log` | 10 | Log de autenticação, 23 linhas |
-| `PLANO.md` | — | Plano de implementação em 7 fases |
 
 ---
 
