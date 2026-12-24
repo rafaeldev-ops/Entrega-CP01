@@ -1,6 +1,6 @@
 # Entrega CP01 — Coding for Security
 
-**Aluno:** Rafael · **RM:** 571199 · **Turma:** 1TDCPF
+**Aluno:** Rafael
 **Disciplina:** Coding for Security — FIAP
 
 Dez exercícios integrando MySQL, MongoDB e scikit-learn aplicados a segurança.
